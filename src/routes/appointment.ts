@@ -3,7 +3,8 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { prisma } from '../config/prisma.js'
 import { AppointmentService } from '../services/appointment-service.js'
 import { sendAuthorizationFailure } from '../services/authorization-response.js'
-import { authorizedAppointmentWhere } from '../services/tenant-resource-authorization.js'
+import { authorizedAppointmentWhere, authorizedProfessionalWhere } from '../services/tenant-resource-authorization.js'
+import { businessOperationsExcluded, runtimeCrmExcludedBusinessIds } from '../runtime/business-runtime-exclusions.js'
 import { requireAuthorizedBusiness } from '../services/business-authorization.js'
 import { PrismaCashRepository } from '../repositories/prisma-cash-repository.js'
 import { CashService, CashServiceError, standaloneNewAppointmentEvidence } from '../services/cash-service.js'
@@ -40,6 +41,29 @@ function startAppointmentActionTiming(reply: FastifyReply) {
 
 export async function appointmentRoutes(app: FastifyInstance, options: { cashService?: CashService; cashRegisterEnabled?: boolean } = {}) {
   const cashService = options.cashService ?? defaultCashService
+
+  app.addHook('preHandler', async (request, reply) => {
+    if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) return
+    const user = request.auth?.user
+    const ids = runtimeCrmExcludedBusinessIds()
+    if (!user || !ids.length) return
+    const { id } = (request.params ?? {}) as { id?: string }
+    if (id) {
+      const excluded = await prisma.appointment.findFirst({
+        where: { AND: [authorizedAppointmentWhere(user, id), { professional: { businessId: { in: ids } } }] },
+        select: { id: true }
+      })
+      if (excluded) return reply.code(409).send(businessOperationsExcluded)
+    } else if (request.routeOptions.url === '/appointments') {
+      const professionalId = (request.body as { professionalId?: unknown } | null)?.professionalId
+      if (typeof professionalId !== 'string') return
+      const excluded = await prisma.professional.findFirst({
+        where: { ...authorizedProfessionalWhere(user, professionalId), businessId: { in: ids } },
+        select: { id: true }
+      })
+      if (excluded) return reply.code(409).send(businessOperationsExcluded)
+    }
+  })
 
   app.post('/appointments/check-availability', async (request, reply) => {
     const body = request.body as {
@@ -482,8 +506,8 @@ export async function appointmentRoutes(app: FastifyInstance, options: { cashSer
     if (!authUser) return sendAuthorizationFailure(reply, 'unauthenticated')
     const timing = startAppointmentActionTiming(reply)
     const result = await service.update({
-      id: params.id,
-      ...body
+      ...body,
+      id: params.id
     }, authUser, timing.mark).finally(timing.finish)
 
     if (!result.ok) {

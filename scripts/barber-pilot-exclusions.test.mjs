@@ -143,3 +143,61 @@ test('public booking mutations and internal chat refuse only the excluded busine
     await app.close()
   }
 }))
+
+test('Railway rejects overlapping CRM writes using the authorized resource or business', () => withExcludedTenant(async () => {
+  const [{ default: fastify }, { appointmentRoutes }, { businessRoutes }, { cashRegisterRoutes }, { prisma }, { AppointmentService }] = await Promise.all([
+    import('fastify'), import('../src/routes/appointment.ts'), import('../src/routes/business.ts'),
+    import('../src/routes/cash-register.ts'), import('../src/config/prisma.ts'), import('../src/services/appointment-service.ts')
+  ])
+  const app = fastify()
+  const mutations = [
+    ['POST', '/appointments', { professionalId: 'fixture' }],
+    ['PATCH', '/appointments/fixture', { businessId: 'other' }],
+    ['POST', '/appointments/fixture/payments', { businessId: excludedTenant }],
+    ['POST', '/cash-register/open', { businessId: excludedTenant }],
+    ['POST', '/cash-register/entries', { businessId: excludedTenant, type: 'ADJUSTMENT' }],
+    ['PATCH', '/businesses/barber/payment-settings', {}],
+    ['PATCH', '/businesses/barber/availability-settings', {}]
+  ]
+  const lookups = [prisma.business, prisma.professional, prisma.appointment]
+  const original = lookups.map(model => model.findFirst)
+  for (const model of lookups) model.findFirst = async () => ({ id: 'fixture', businessId: excludedTenant })
+  prisma.appointment.findFirst = async ({ where }) => where.AND[0].id === 'fixture' ? { id: 'fixture' } : null
+  const originalUpdate = AppointmentService.prototype.update
+  const updated = []
+  AppointmentService.prototype.update = async ({ id }) => { updated.push(id); return { ok: true, appointment: { id } } }
+  const env = process.env.WEEX_RUNTIME_MODE
+  let role = 'SUPER_ADMIN'
+  app.addHook('onRequest', async (request) => {
+    request.auth = { user: { id: 'actor', name: 'Actor', role, businessId: excludedTenant } }
+  })
+  try {
+    delete process.env.WEEX_RUNTIME_MODE
+    await app.register(appointmentRoutes)
+    await app.register(cashRegisterRoutes, { authorizeBusiness: async () => true })
+    await app.register(businessRoutes)
+    for (const [method, url, payload] of mutations) {
+      const result = await app.inject({ method, url, payload })
+      assert.equal(result.statusCode, 409, url)
+      assert.equal(result.json().code, 'BUSINESS_OPERATIONS_EXCLUDED', url)
+    }
+    const spoofed = await app.inject({ method: 'PATCH', url: '/appointments/other', payload: { id: 'fixture' } })
+    assert.equal(spoofed.statusCode, 200)
+    assert.deepEqual(updated, ['other'])
+    role = 'BUSINESS_ADMIN'
+    const overridden = await app.inject({ method: 'POST', url: '/cash-register/open', payload: { businessId: 'other' } })
+    assert.equal(overridden.statusCode, 409)
+    role = 'SUPER_ADMIN'
+    const other = await app.inject({ method: 'POST', url: '/cash-register/open', payload: { businessId: 'other' } })
+    assert.equal(other.statusCode, 400)
+    process.env.WEEX_RUNTIME_MODE = 'barber-pilot'
+    const fly = await app.inject({ method: 'POST', url: '/cash-register/open', payload: { businessId: excludedTenant } })
+    assert.equal(fly.statusCode, 400)
+  } finally {
+    AppointmentService.prototype.update = originalUpdate
+    if (env === undefined) delete process.env.WEEX_RUNTIME_MODE
+    else process.env.WEEX_RUNTIME_MODE = env
+    for (const [index, model] of lookups.entries()) model.findFirst = original[index]
+    await app.close()
+  }
+}))

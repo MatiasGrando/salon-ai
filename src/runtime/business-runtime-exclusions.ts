@@ -14,3 +14,12 @@ export function activeRuntimeBusinessWhere() {
   const excluded = runtimeExcludedBusinessIds()
   return { accountStatus: 'ACTIVE' as const, ...(excluded.length ? { id: { notIn: excluded } } : {}) }
 }
+
+export function runtimeCrmExcludedBusinessIds() {
+  return process.env.WEEX_RUNTIME_MODE === 'barber-pilot' ? [] : runtimeExcludedBusinessIds()
+}
+
+export const businessOperationsExcluded = {
+  code: 'BUSINESS_OPERATIONS_EXCLUDED',
+  message: 'Esta operación del comercio no está habilitada en este entorno.'
+} as const

@@ -431,27 +431,34 @@ type PrismaTransactionRunner = {
 }
 
 export interface CashRepository {
+  readonly readOnly?: boolean
   transaction<T>(work: (repository: CashTransactionRepository) => Promise<T>): Promise<T>
 }
 
 export class PrismaCashRepository implements CashRepository {
+  get readOnly() { return this.options.readOnly === true }
   constructor(
     private readonly prisma: PrismaTransactionRunner | Prisma.TransactionClient,
-    private readonly alreadyInTransaction = false
+    private readonly alreadyInTransaction = false,
+    private readonly options: { readOnly?: boolean } = {}
   ) {}
 
   transaction<T>(work: (repository: CashTransactionRepository) => Promise<T>) {
     if (this.alreadyInTransaction) {
-      return work(new PrismaCashTransactionRepository(this.prisma as Prisma.TransactionClient))
+      if (this.options.readOnly) throw new Error('Read-only cash consultation requires its own transaction')
+      return work(new PrismaCashTransactionRepository(this.prisma as Prisma.TransactionClient, this.options))
     }
     return (this.prisma as PrismaTransactionRunner).$transaction(
-      (transaction) => work(new PrismaCashTransactionRepository(transaction))
+      async (transaction) => {
+        if (this.options.readOnly) await transaction.$executeRaw`SET TRANSACTION READ ONLY`
+        return work(new PrismaCashTransactionRepository(transaction, this.options))
+      }
     )
   }
 }
 
 class PrismaCashTransactionRepository implements CashTransactionRepository {
-  constructor(private readonly transaction: Prisma.TransactionClient) {}
+  constructor(private readonly transaction: Prisma.TransactionClient, private readonly options: { readOnly?: boolean } = {}) {}
 
   lockAppointmentMutationRequest(businessId: string, requestId: string) {
     return lockAppointmentMutationRequest(this.transaction, businessId, requestId)
@@ -481,6 +488,13 @@ class PrismaCashTransactionRepository implements CashTransactionRepository {
       SELECT 1::integer AS "locked"
       FROM pg_advisory_xact_lock(hashtextextended(${`cash-register:${businessId}`}, 0))
     `)
+    if (this.options.readOnly) {
+      const rows = await this.transaction.$queryRaw<CashBusinessContext[]>(Prisma.sql`
+        SELECT "id" AS "businessId", "timezone", clock_timestamp() AS "dbNow"
+        FROM "Business" WHERE "id" = ${businessId}
+      `)
+      return rows[0] ?? null
+    }
     const rows = await this.transaction.$queryRaw<CashBusinessContext[]>(Prisma.sql`
       SELECT "id" AS "businessId", "timezone", clock_timestamp() AS "dbNow"
       FROM "Business"
