@@ -7,11 +7,11 @@ import {
 } from '../infrastructure/meta-webhook-adapter.js'
 import type {
   AuthoritativeAdmissionRepository,
-  AuthoritativeRoute,
   ShadowAdmissionRepository,
   ShadowAdmissionTenant,
   ShadowEventInsert
 } from '../infrastructure/prisma-admission.js'
+import { runtimeBusinessAllowed } from '../../runtime/business-runtime-exclusions.js'
 
 export type AdmissionOutcome =
   | { status: 'admitted'; eventCount: number }
@@ -22,6 +22,7 @@ export type AdmissionOutcome =
   | { status: 'missing_secret' }
   | { status: 'invalid_signature' }
   | { status: 'malformed_payload' }
+  | { status: 'runtime_excluded' }
 
 export type AdmitProviderEventsInput = {
   rawBody: Buffer
@@ -69,10 +70,6 @@ function usableSecrets(tenant: ShadowAdmissionTenant, now: Date) {
   return secrets
 }
 
-function isNewRoute(route: AuthoritativeRoute): route is Extract<AuthoritativeRoute, { kind: 'new' }> {
-  return route.kind === 'new'
-}
-
 function redactEvent(event: ParsedWebhookEvent): Record<string, string | boolean | null> {
   if (event.kind === 'message') {
     return {
@@ -115,6 +112,7 @@ export async function admitProviderEvents(
   const tenants = await dependencies.repository.findConnectedTenantsByPhoneNumberId(phoneNumberId)
   if (tenants.length === 0) return { status: 'unmatched' }
   if (tenants.length > 1) return { status: 'ambiguous' }
+  if (!runtimeBusinessAllowed(tenants[0]!.businessId)) return { status: 'runtime_excluded' }
 
   const now = dependencies.clock()
   const secrets = usableSecrets(tenants[0]!, now)
@@ -173,7 +171,6 @@ export function createAuthoritativeWebhookAdmission(
       const route = await repository.resolveRoute(phoneNumberId)
       if (route.kind === 'legacy') return { route: 'legacy' }
       if (route.kind === 'ambiguous') return { route: 'ambiguous' }
-      if (!isNewRoute(route)) return { route: 'legacy' }
 
       const secrets = usableSecrets(route, clock())
       if (secrets.length === 0) return { route: 'new', outcome: { status: 'missing_secret' } }
@@ -183,6 +180,7 @@ export function createAuthoritativeWebhookAdmission(
         appSecret
       }).ok)
       if (!valid) return { route: 'new', outcome: { status: 'invalid_signature' } }
+      if (route.kind === 'excluded') return { route: 'new', outcome: { status: 'runtime_excluded' } }
 
       const events = parseWhatsAppWebhookPayload(parsed.value).events
       const result = await repository.admitAuthoritative({

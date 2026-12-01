@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '../config/prisma.js'
+import { activeRuntimeBusinessWhere } from '../runtime/business-runtime-exclusions.js'
 import { processDuePostSales } from './post-sale-service.js'
 import { processDueReminders } from './reminder-service.js'
 
@@ -39,7 +40,7 @@ export function startMarketingScheduler(app: FastifyInstance) {
           deliveryMode: 'AUTOMATIC_API',
           channel: 'WHATSAPP',
           status: 'ACTIVE',
-          business: { accountStatus: 'ACTIVE' },
+          business: activeRuntimeBusinessWhere(),
           whatsappTemplate: { status: 'APPROVED' },
           OR: [
             { scheduleMode: 'IMMEDIATE' },
@@ -84,7 +85,7 @@ export function startMarketingScheduler(app: FastifyInstance) {
           deliveryMode: 'AUTOMATIC_API',
           channel: 'WHATSAPP',
           status: 'SCHEDULED',
-          business: { accountStatus: 'ACTIVE' },
+          business: activeRuntimeBusinessWhere(),
           scheduleMode: 'SCHEDULED',
           scheduledAt: { lte: now },
           whatsappTemplate: { status: 'APPROVED' }
@@ -105,7 +106,7 @@ export function startMarketingScheduler(app: FastifyInstance) {
           deliveryMode: 'AUTOMATIC_API',
           channel: 'WHATSAPP',
           status: 'ACTIVE',
-          business: { accountStatus: 'ACTIVE' },
+          business: activeRuntimeBusinessWhere(),
           scheduleMode: 'SCHEDULED',
           scheduledAt: { lte: now },
           whatsappTemplate: { status: 'APPROVED' },
@@ -132,7 +133,7 @@ export function startMarketingScheduler(app: FastifyInstance) {
       const businesses = await prisma.reminderAutomation.findMany({
         where: {
           channel: 'WHATSAPP',
-          business: { accountStatus: 'ACTIVE' },
+          business: activeRuntimeBusinessWhere(),
           OR: [
             { mode: { in: ['MANUAL_ASSISTED', 'AUTOMATIC_API'] } },
             { enabled: true }

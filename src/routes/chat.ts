@@ -3,6 +3,7 @@ import { prisma } from '../config/prisma.js'
 import { ConversationService } from '../services/conversation-service.js'
 import { reopenClosedConversationOpportunity } from '../services/conversation-opportunity-service.js'
 import { capturePostSaleResponse } from '../services/post-sale-service.js'
+import { runtimeBusinessAllowed } from '../runtime/business-runtime-exclusions.js'
 import {
   publishConversationUpdated,
   publishIncomingConversationMessage
@@ -36,6 +37,10 @@ export async function chatRoutes(app: FastifyInstance) {
         skipped: true,
         reason: 'No hay un comercio asociado al chat'
       }
+    }
+
+    if (!runtimeBusinessAllowed(targetBusiness.id)) {
+      return { reply: null, skipped: true, reason: 'Comercio excluido de este entorno' }
     }
 
     const conversation = await prisma.conversation.upsert({

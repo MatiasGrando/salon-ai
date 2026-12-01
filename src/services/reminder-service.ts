@@ -1,5 +1,6 @@
 import { isSimulatorBookingCommunication, simulatorAppointmentCommunicationWhere } from './simulator-booking-scope.js'
 import { prisma } from '../config/prisma.js'
+import { activeRuntimeBusinessWhere, runtimeBusinessAllowed, runtimeBusinessWhere } from '../runtime/business-runtime-exclusions.js'
 import { WhatsAppCloudApi } from '../integrations/whatsapp-cloud-api.js'
 import { assertBusinessCanSendWhatsApp } from './business-whatsapp-settings.js'
 import { RecordCommunicationAttempt } from '../application/communications/record-communication-attempt.js'
@@ -16,6 +17,7 @@ const whatsappCloudApi = new WhatsAppCloudApi()
 const recordCommunicationAttempt = new RecordCommunicationAttempt(new PrismaCommunicationAttemptRepository())
 
 export async function prepareDueReminders(input: { businessId?: string; automationId?: string; limit?: number } = {}) {
+  if (input.businessId && !runtimeBusinessAllowed(input.businessId)) return { prepared: 0, failed: 0, skipped: 1, total: 0, blocked: true }
   const now = new Date()
   const limit = Math.max(1, Math.min(100, input.limit ?? 25))
   if (input.businessId && !await businessIsOperational(input.businessId)) {
@@ -23,7 +25,8 @@ export async function prepareDueReminders(input: { businessId?: string; automati
   }
   await prisma.reminderDelivery.updateMany({
     where: {
-      ...(input.businessId ? { businessId: input.businessId } : {}),
+      ...runtimeBusinessWhere(),
+        ...(input.businessId ? { businessId: input.businessId } : {}),
       ...(input.automationId ? { reminderAutomationId: input.automationId } : {}),
       status: { in: ['PENDING', 'FAILED'] },
       appointment: { OR: [{ status: { not: 'CONFIRMED' } }, { startAt: { lte: now } }] }
@@ -32,9 +35,10 @@ export async function prepareDueReminders(input: { businessId?: string; automati
   })
   const automations = await prisma.reminderAutomation.findMany({
     where: {
-      ...(input.businessId ? { businessId: input.businessId } : {}),
+      ...runtimeBusinessWhere(),
+        ...(input.businessId ? { businessId: input.businessId } : {}),
       ...(input.automationId ? { id: input.automationId } : {}),
-      business: { accountStatus: 'ACTIVE' },
+      business: activeRuntimeBusinessWhere(),
       channel: 'WHATSAPP',
       mode: { in: ['MANUAL_ASSISTED', 'AUTOMATIC_API'] }
     }
@@ -128,6 +132,7 @@ export async function prepareDueReminders(input: { businessId?: string; automati
 }
 
 export async function processDueReminders(input: { businessId: string; limit?: number }) {
+  if (!runtimeBusinessAllowed(input.businessId)) return { prepared: 0, total: 0, sent: 0, failed: 0, skipped: 1, blocked: true, message: 'Business handled by another runtime.' }
   const now = new Date()
   const limit = Math.max(1, Math.min(100, input.limit ?? 25))
   if (!await businessIsOperational(input.businessId)) {
@@ -276,6 +281,7 @@ export async function processDueReminders(input: { businessId: string; limit?: n
 }
 
 async function businessIsOperational(businessId: string) {
+  if (!runtimeBusinessAllowed(businessId)) return false
   const business = await prisma.business.findUnique({ where: { id: businessId }, select: { accountStatus: true } })
   return isBusinessAccountOperational(business?.accountStatus)
 }

@@ -23,6 +23,7 @@ import {
   loadAuthorizedReminderAutomation
 } from '../services/tenant-resource-authorization.js'
 import { sendAuthorizationFailure } from '../services/authorization-response.js'
+import { activeRuntimeBusinessWhere } from '../runtime/business-runtime-exclusions.js'
 
 const CAMPAIGN_TYPES = ['ONE_TIME', 'AUTOMATED'] as const
 const AUTOMATED_CAMPAIGNS_TEMPORARILY_DISABLED = true
@@ -1122,7 +1123,7 @@ export async function campaignRoutes(app: FastifyInstance) {
           channel: 'WHATSAPP',
           type: 'AUTOMATED',
           status: 'ACTIVE',
-          business: { accountStatus: 'ACTIVE' },
+          business: activeRuntimeBusinessWhere(),
           whatsappTemplate: { status: 'APPROVED' }
         }
       },

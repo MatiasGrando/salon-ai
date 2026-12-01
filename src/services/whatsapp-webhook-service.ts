@@ -45,6 +45,7 @@ import {
   LatencyDiagnostic
 } from './latency-diagnostic.js'
 import { isBusinessAccountUnavailable } from './business-account-access.js'
+import { runtimeBusinessAllowed } from '../runtime/business-runtime-exclusions.js'
 import {
   publishConversationUpdated,
   publishIncomingConversationMessage
@@ -197,6 +198,10 @@ export class WhatsAppWebhookService {
       const targetBusiness = await this.resolveTargetBusiness(message)
       latencyDiagnostic?.checkpoint('resolve_business')
       const targetBusinessId = targetBusiness?.businessId ?? null
+      if (targetBusinessId && !runtimeBusinessAllowed(targetBusinessId)) {
+        results.push({ messageId: message.id, from: message.from, skipped: true, reason: 'Comercio excluido de este entorno' })
+        continue
+      }
       const tenantLatencyDiagnosticsEnabled = isWhatsAppLatencyDiagnosticsEnabledForBusiness(
         targetBusiness?.business.customerCode
       )

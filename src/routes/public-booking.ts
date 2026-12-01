@@ -20,6 +20,7 @@ import { persistWebBookingOwner, webSelfServiceSummary, webAppointmentManagement
   mutateWebAppointment, WebAppointmentSelfServiceError } from '../services/web-appointment-self-service.js'
 import { BookingAvailabilitySearchEngine } from '../services/booking-availability-search.js'
 import { InternalBookingProvider } from '../providers/internal-booking-provider.js'
+import { runtimeBusinessAllowed, runtimeExcludedBusinessIds } from '../runtime/business-runtime-exclusions.js'
 import {
   createGoogleCalendarEventForAppointment,
   getWeexAuthFromRequest,
@@ -30,6 +31,7 @@ import {
 const businessService = new BusinessService()
 const appointmentService = new AppointmentService()
 const availabilityProvider = new InternalBookingProvider()
+const bookingRuntimeExcluded = { message: 'Las reservas de este comercio no están habilitadas en este entorno.' }
 
 export async function publicBookingRoutes(app: FastifyInstance) {
   app.get('/public/booking/:slug/appointments/:appointmentId/manage', async (request, reply) => {
@@ -66,6 +68,7 @@ export async function publicBookingRoutes(app: FastifyInstance) {
       const params = request.params as { slug: string; appointmentId: string }
       const business = await findAvailablePublicBookingBusinessAccess(request, params.slug)
       if (!business) return reply.status(404).send({ message: 'No encontre esta landing' })
+      if (!runtimeBusinessAllowed(business.id)) return reply.status(409).send(bookingRuntimeExcluded)
       const startedAt = performance.now()
       try {
         const result = await prisma.$transaction(transaction => mutateWebAppointment(transaction, { request,
@@ -306,12 +309,11 @@ export async function publicBookingRoutes(app: FastifyInstance) {
       estimateOptionId?: string | null
       validationAccepted?: boolean
     }
-    const [business, weexAuth] = await Promise.all([
-      findAvailablePublicBookingBusiness(request, params.slug),
-      getWeexAuthFromRequest(request)
-    ])
+    const businessLookup = findAvailablePublicBookingBusiness(request, params.slug)
+    const [business, weexAuth] = await Promise.all([businessLookup, publicBookingConfirmationAuth(request, businessLookup)])
     markConfirmationTiming('businessAndAuthMs')
     if (!business) return reply.status(404).send({ message: 'No encontre esta landing' })
+    if (!runtimeBusinessAllowed(business.id)) return reply.status(409).send(bookingRuntimeExcluded)
     if (!weexAuth && business.allowGuestWebBooking !== true) {
       return reply.status(401).send({ message: 'Inicia sesion con Google para reservar en este negocio' })
     }
@@ -532,11 +534,10 @@ export async function publicBookingRoutes(app: FastifyInstance) {
       customerPhone?: string
       customerEmail?: unknown
     }
-    const [business, weexAuth] = await Promise.all([
-      findAvailablePublicBookingBusiness(request, params.slug),
-      getWeexAuthFromRequest(request)
-    ])
+    const businessLookup = findAvailablePublicBookingBusiness(request, params.slug)
+    const [business, weexAuth] = await Promise.all([businessLookup, publicBookingConfirmationAuth(request, businessLookup)])
     if (!business) return reply.status(404).send({ message: 'No encontre esta landing' })
+    if (!runtimeBusinessAllowed(business.id)) return reply.status(409).send(bookingRuntimeExcluded)
     if (!weexAuth && business.allowGuestWebBooking !== true) {
       return reply.status(401).send({ message: 'Inicia sesion con Google para reservar en este negocio' })
     }
@@ -775,6 +776,7 @@ export async function publicBookingRoutes(app: FastifyInstance) {
     const body = request.body as { dataUrl?: string; filename?: string }
     const business = await findAvailablePublicBookingBusiness(request, params.slug)
     if (!business) return reply.status(404).send({ message: 'No encontre esta landing' })
+    if (!runtimeBusinessAllowed(business.id)) return reply.status(409).send(bookingRuntimeExcluded)
     reply.header('Cache-Control', 'no-store')
     const weexAuth = await getWeexAuthFromRequest(request)
     const guestScopes = !weexAuth ? await resolveGuestBookingAccesses(request, business.id) : []
@@ -1396,6 +1398,14 @@ function publicServiceImageUrl(value: unknown): string | null {
       !url.username && !url.password ? image : null
   } catch { return null }
 }
+async function publicBookingConfirmationAuth(request: FastifyRequest, businessLookup: Promise<{ id: string } | null>) {
+  if (runtimeExcludedBusinessIds().length) {
+    const business = await businessLookup
+    if (!business || !runtimeBusinessAllowed(business.id)) return null
+  }
+  return getWeexAuthFromRequest(request)
+}
+
 async function findAvailablePublicBookingBusiness(request: FastifyRequest, slug: string) {
   const business = await businessService.findPublicBySlug(slug)
   if (!business) return null

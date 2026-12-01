@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:barber-pilot-exclusions": "node --import tsx --test scripts/barber-pilot-exclusions.test.mjs",
     "test:memberships": "tsx scripts/membership-domain-test.ts && tsx scripts/membership-service-test.ts && tsx scripts/membership-pglite-test.ts && tsx scripts/membership-session-test.ts",
     "test:memberships-ui": "tsx scripts/membership-browser-test.ts",
     "build": "npm run build:lubricentro && npm run build:glow",
