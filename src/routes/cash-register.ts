@@ -11,24 +11,34 @@ import { requireAuthorizedBusiness } from '../services/business-authorization.js
 import type { AuthUser } from '../services/auth-service.js'
 import { financialCorrectionDirections, isFinancialEffectiveDate, resolveFinancialEffectiveAt } from '../services/financial-effective-date.js'
 import { BookingProgramError } from '../services/booking-program-domain.js'
+import { businessOperationsExcluded, runtimeCrmExcludedBusinessIds } from '../runtime/business-runtime-exclusions.js'
 
 type CashRegisterRoutesOptions = {
   cashService?: CashService
   authorizeBusiness?: (user: AuthUser, businessId: string) => Promise<boolean>
 }
 
-const defaultCashService = new CashService(new PrismaCashRepository(prisma))
+const cashReadOnly = process.env.WEEX_RUNTIME_MODE === 'barber-pilot' && process.env.PILOT_MANUAL_WRITES_ENABLED !== 'true'
+const defaultCashService = new CashService(new PrismaCashRepository(prisma, false, { readOnly: cashReadOnly }))
+const readOnlyCashService = new CashService(new PrismaCashRepository(prisma, false, { readOnly: true }))
 
 export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegisterRoutesOptions = {}) {
   const service = options.cashService ?? defaultCashService
   const authorizeBusiness = options.authorizeBusiness ?? (async (user: AuthUser, businessId: string) => Boolean(await requireAuthorizedBusiness(prisma, user, businessId)))
   const cashAccess = (user: AuthUser | undefined, permission: CashPermission, source: unknown) => cashAccessForUser(user, permission, source, authorizeBusiness)
   const cashAnyAccess = (user: AuthUser | undefined, permissions: CashPermission[], source: unknown) => cashAnyAccessForUser(user, permissions, source, authorizeBusiness)
+  const cashWriteAccess = async (user: AuthUser | undefined, permission: CashPermission, source: unknown) => {
+    const access = await cashAccess(user, permission, source)
+    if (access.ok && runtimeCrmExcludedBusinessIds().includes(access.businessId)) {
+      return { ok: false, code: businessOperationsExcluded.code } as const
+    }
+    return access
+  }
 
   app.get('/cash-register/payment-methods', async (request, reply) => {
     const access = await cashAnyAccess(request.auth?.user, ['canViewCashRegister', 'canRecordAppointmentPayments', 'canManageCashOperations'], request.query)
     if (!access.ok) return cashAccessFailure(reply, access)
-    await prisma.$transaction(async (tx) => {
+    if (!cashReadOnly && !runtimeCrmExcludedBusinessIds().includes(access.businessId)) await prisma.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Business" WHERE "id" = ${access.businessId} FOR UPDATE`)
       await tx.$executeRaw(Prisma.sql`
         INSERT INTO "BusinessPaymentMethod" ("id", "businessId", "name", "normalizedName", "kind", "position", "isDefault", "isActive", "updatedAt")
@@ -62,15 +72,19 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
   app.get('/cash-register/responsibles', async (request, reply) => {
     const access = await cashAccess(request.auth?.user, 'canManageCashSessions', request.query)
     if (!access.ok) return cashAccessFailure(reply, access)
-    return prisma.user.findMany({
+    const users = await prisma.user.findMany({
       where: {
         businessId: access.businessId,
         isActive: true,
-        role: { in: ['BUSINESS_ADMIN', 'ACCOUNT_ADMIN', 'STAFF'] }
+        ...(process.env.WEEX_RUNTIME_MODE === 'barber-pilot'
+          ? { id: request.auth!.user.id }
+          : ({ role: { in: ['BUSINESS_ADMIN', 'ACCOUNT_ADMIN', 'STAFF'] } } satisfies Prisma.UserWhereInput))
       },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: { id: true, name: true, role: true }
     })
+    return process.env.WEEX_RUNTIME_MODE === 'barber-pilot'
+      ? users.map(user => ({ ...user, role: request.auth!.user.role })) : users
   })
 
   app.get('/cash-register/current', async (request, reply) => {
@@ -211,7 +225,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
     if (!access.ok) return cashAccessFailure(reply, access)
     try {
       return {
-        categories: await service.listExpenseCategories({
+        categories: await (runtimeCrmExcludedBusinessIds().includes(access.businessId) ? readOnlyCashService : service).listExpenseCategories({
           businessId: access.businessId,
           includeInactive: query.includeInactive === 'true'
         })
@@ -224,7 +238,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
   app.post('/cash-register/expense-categories', async (request, reply) => {
     if (!isRecord(request.body)) return validation(reply, 'Revisá el nombre y el orden de la categoría')
     const body = request.body
-    const access = await cashAccess(request.auth?.user, 'canManageCashOperations', body)
+    const access = await cashWriteAccess(request.auth?.user, 'canManageCashOperations', body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (typeof body.name !== 'string' || (body.position !== undefined && typeof body.position !== 'number')) {
       return validation(reply, 'Revisá el nombre y el orden de la categoría')
@@ -240,7 +254,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
     const params = request.params as { id?: unknown }
     if (!isRecord(request.body)) return validation(reply, 'Revisá los datos de la categoría')
     const body = request.body
-    const access = await cashAccess(request.auth?.user, 'canManageCashOperations', body)
+    const access = await cashWriteAccess(request.auth?.user, 'canManageCashOperations', body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (typeof params.id !== 'string' || !params.id.trim() || typeof body.name !== 'string' || (body.position !== undefined && typeof body.position !== 'number') || (body.isActive !== undefined && typeof body.isActive !== 'boolean')) {
       return validation(reply, 'Revisá los datos de la categoría')
@@ -273,7 +287,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
   app.post('/cash-register/expense-subcategories', async (request, reply) => {
     if (!isRecord(request.body)) return validation(reply, 'Revisá la subcategoría')
     const body = request.body
-    const access = await cashAccess(request.auth?.user, 'canManageCashOperations', body)
+    const access = await cashWriteAccess(request.auth?.user, 'canManageCashOperations', body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (typeof body.categoryId !== 'string' || typeof body.name !== 'string' || (body.position !== undefined && typeof body.position !== 'number')) return validation(reply, 'Revisá categoría, nombre y orden')
     try {
@@ -287,7 +301,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
     const params = request.params as { id?: unknown }
     if (!isRecord(request.body)) return validation(reply, 'Revisá la subcategoría')
     const body = request.body
-    const access = await cashAccess(request.auth?.user, 'canManageCashOperations', body)
+    const access = await cashWriteAccess(request.auth?.user, 'canManageCashOperations', body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (typeof params.id !== 'string' || !params.id.trim() || typeof body.name !== 'string' || (body.position !== undefined && typeof body.position !== 'number') || (body.isActive !== undefined && typeof body.isActive !== 'boolean')) return validation(reply, 'Revisá los datos de la subcategoría')
     try {
@@ -299,7 +313,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
 
   app.post('/cash-register/open', async (request, reply) => {
     const body = request.body as { businessId?: string; responsibleUserId?: string; openingCash?: number | null }
-    const access = await cashAccess(request.auth?.user, 'canManageCashSessions', body)
+    const access = await cashWriteAccess(request.auth?.user, 'canManageCashSessions', body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (!body.responsibleUserId?.trim()) return validation(reply, 'Responsable requerido')
     try {
@@ -311,7 +325,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
 
   app.post('/cash-register/new-session', async (request, reply) => {
     const body = request.body as { businessId?: string; currentSessionId?: string; responsibleUserId?: string; countedCash?: number; acknowledgeDifference?: boolean }
-    const access = await cashAccess(request.auth?.user, 'canManageCashSessions', body)
+    const access = await cashWriteAccess(request.auth?.user, 'canManageCashSessions', body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (!body.currentSessionId?.trim() || !body.responsibleUserId?.trim() || body.countedCash === undefined) return validation(reply, 'Sesión, responsable y efectivo contado son requeridos')
     try {
@@ -323,7 +337,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
 
   app.post('/cash-register/close', async (request, reply) => {
     const body = request.body as { businessId?: string; currentSessionId?: string; countedCash?: number; cashToLeave?: unknown; acknowledgeDifference?: boolean }
-    const access = await cashAccess(request.auth?.user, 'canManageCashSessions', body)
+    const access = await cashWriteAccess(request.auth?.user, 'canManageCashSessions', body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (!body.currentSessionId?.trim() || body.countedCash === undefined) return validation(reply, 'Sesión y efectivo contado son requeridos')
     if (body.cashToLeave !== undefined && !['BUSINESS_ADMIN', 'ACCOUNT_ADMIN', 'SUPER_ADMIN'].includes(request.auth!.user.role)) {
@@ -347,7 +361,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
     if (!isRecord(request.body)) return validation(reply, 'Sesión y tipo de operación válidos son requeridos')
     const body = request.body
     const permission: CashPermission = body.type === 'ADJUSTMENT' ? 'canAdjustCash' : 'canManageCashOperations'
-    const access = await cashAccess(request.auth?.user, permission, body)
+    const access = await cashWriteAccess(request.auth?.user, permission, body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (typeof body.cashSessionId !== 'string' || !body.cashSessionId.trim() || typeof body.type !== 'string' || !['INCOME', 'EXPENSE', 'WITHDRAWAL', 'ADJUSTMENT', 'REFUND'].includes(body.type)) {
       return validation(reply, 'Sesión y tipo de operación válidos son requeridos')
@@ -375,7 +389,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
       return reply.status(403).send({ code: 'CASH_PERMISSION_REQUIRED', message: 'No tenés permiso para revertir pagos' })
     }
     const allowedTypes = cashReversalTypes(user)
-    const access = await cashAccess(user, cashReversalPermission(user), body)
+    const access = await cashWriteAccess(user, cashReversalPermission(user), body)
     if (!access.ok) return cashAccessFailure(reply, access)
     if (!body.cashSessionId?.trim()) return validation(reply, 'Sesión requerida')
     try {
@@ -401,6 +415,7 @@ export async function cashRegisterRoutes(app: FastifyInstance, options: CashRegi
     const businessId = ['ACCOUNT_ADMIN', 'SUPER_ADMIN'].includes(user.role) ? body.businessId?.trim() || user.businessId : user.businessId
     const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
     if (!businessId || !await authorizeBusiness(user, businessId)) return reply.status(404).send({ message: 'Recurso no encontrado' })
+    if (runtimeCrmExcludedBusinessIds().includes(businessId)) return reply.code(409).send(businessOperationsExcluded)
     if (!params.id?.trim() || !isFinancialEffectiveDate(body.effectiveDate) || reason.length < 3 || reason.length > 200) {
       return reply.status(400).send({ message: 'Indicá una fecha válida y el motivo de la corrección' })
     }
@@ -539,7 +554,8 @@ async function cashAnyAccessForUser(user: AuthUser | undefined, permissions: Cas
   return { ok: true as const, businessId }
 }
 
-function cashAccessFailure(reply: FastifyReply, access: { code: 'CASH_PERMISSION_REQUIRED' | 'BUSINESS_ID_REQUIRED' | 'BUSINESS_NOT_FOUND' }) {
+function cashAccessFailure(reply: FastifyReply, access: { code: 'CASH_PERMISSION_REQUIRED' | 'BUSINESS_ID_REQUIRED' | 'BUSINESS_NOT_FOUND' | typeof businessOperationsExcluded.code }) {
+  if (access.code === businessOperationsExcluded.code) return reply.code(409).send(businessOperationsExcluded)
   if (access.code === 'BUSINESS_NOT_FOUND') return reply.status(404).send({ message: 'Recurso no encontrado' })
   return access.code === 'CASH_PERMISSION_REQUIRED'
     ? reply.status(403).send({ code: access.code, message: 'No tenés permiso para realizar esta operación de Caja' })

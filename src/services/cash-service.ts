@@ -846,7 +846,7 @@ export class CashService {
   async listExpenseCategories(input: { businessId: string; includeInactive?: boolean }) {
     return this.repository.transaction(async (transaction) => {
       if (!await transaction.lockBusiness(input.businessId)) throw new CashServiceError('BUSINESS_NOT_FOUND')
-      await transaction.ensureDefaultExpenseCategory({ id: randomUUID(), businessId: input.businessId })
+      if (!this.repository.readOnly) await transaction.ensureDefaultExpenseCategory({ id: randomUUID(), businessId: input.businessId })
       return transaction.listExpenseCategories(input.businessId, input.includeInactive === true)
     })
   }

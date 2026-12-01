@@ -2,6 +2,7 @@ import { parseBusinessType } from '../services/business-type.js'
 import type { FastifyInstance } from 'fastify'
 import { Prisma } from '../generated/prisma/client.js'
 import { prisma } from '../config/prisma.js'
+import { businessOperationsExcluded, runtimeCrmExcludedBusinessIds } from '../runtime/business-runtime-exclusions.js'
 import { whatsappConfig } from '../config/whatsapp.js'
 import { getBusinessWhatsAppState } from '../services/business-whatsapp-settings.js'
 import { BusinessService } from '../services/business-service.js'
@@ -217,6 +218,7 @@ export async function businessRoutes(app: FastifyInstance) {
     if (!await canAccessBusiness(request.auth, params.id)) {
       return reply.status(403).send({ message: 'No tenes acceso a ese comercio' })
     }
+    if (runtimeCrmExcludedBusinessIds().includes(params.id)) return reply.code(409).send(businessOperationsExcluded)
     const body = request.body as { morningCutTime?: unknown; eveningCutTime?: unknown }
     const morningCutTime = normalizeAvailabilityCutTime(body.morningCutTime)
     const eveningCutTime = normalizeAvailabilityCutTime(body.eveningCutTime)
@@ -271,6 +273,7 @@ export async function businessRoutes(app: FastifyInstance) {
     if (!await canAccessBusiness(request.auth, params.id)) {
       return reply.status(403).send({ message: 'No tenes acceso a ese comercio' })
     }
+    if (runtimeCrmExcludedBusinessIds().includes(params.id)) return reply.code(409).send(businessOperationsExcluded)
     const body = request.body as { cancellationLeadMinutes?: unknown } | null
     const lead = body?.cancellationLeadMinutes
     if (typeof lead !== 'number' || !Number.isInteger(lead) || lead < 0 || lead > 2147483647) {
@@ -302,6 +305,9 @@ export async function businessRoutes(app: FastifyInstance) {
     }
     const business = await prisma.business.findUnique({ where: { id: params.id }, select: { id: true } })
     if (!business) return reply.status(404).send({ message: 'No encontre ese local' })
+    if ((process.env.WEEX_RUNTIME_MODE === 'barber-pilot' && process.env.PILOT_MANUAL_WRITES_ENABLED !== 'true') || runtimeCrmExcludedBusinessIds().includes(params.id)) {
+      return prisma.businessPaymentSettings.findUnique({ where: { businessId: params.id } })
+    }
     return prisma.businessPaymentSettings.upsert({
       where: { businessId: params.id },
       create: { businessId: params.id },
@@ -317,6 +323,7 @@ export async function businessRoutes(app: FastifyInstance) {
     if (!await canAccessBusiness(request.auth, params.id)) {
       return reply.status(403).send({ message: 'No tenes acceso a ese comercio' })
     }
+    if (runtimeCrmExcludedBusinessIds().includes(params.id)) return reply.code(409).send(businessOperationsExcluded)
     const body = request.body as {
       transferEnabled?: boolean
       alias?: string | null
@@ -397,6 +404,7 @@ export async function businessRoutes(app: FastifyInstance) {
     if (!await canAccessBusiness(request.auth, params.id)) {
       return reply.status(403).send({ message: 'No tenes acceso a ese comercio' })
     }
+    if (runtimeCrmExcludedBusinessIds().includes(params.id)) return reply.code(409).send(businessOperationsExcluded)
     const body = request.body as {
       name?: string
       timezone?: string | null

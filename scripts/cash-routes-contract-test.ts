@@ -97,14 +97,21 @@ assert.equal(calls.some((call) => call.endsWith(':foreign-business')), false, 'n
 await app.close()
 
 const { appointmentRoutes } = await import('../src/routes/appointment.js')
+const { prisma } = await import('../src/config/prisma.js')
 const agenda = Fastify()
 agenda.addHook('preHandler', async (request) => {
   request.auth = { user: fakeAuthUser(request.headers) }
 })
 await agenda.register(appointmentRoutes, { cashService: fakeService as never })
 assert.equal((await agenda.inject({ method: 'GET', url: '/appointments/a/finance' })).statusCode, 403)
-assert.equal((await agenda.inject({ method: 'GET', url: '/appointments/a/finance', headers: { 'x-payments': 'yes' } })).statusCode, 200)
-assert.equal((await agenda.inject({ method: 'GET', url: '/appointments/a/finance?businessId=managed-business', headers: { 'x-role': 'ACCOUNT_ADMIN' } })).statusCode, 200)
+const findBenefit = prisma.benefitUse.findUnique
+try {
+  prisma.benefitUse.findUnique = (async () => null) as typeof findBenefit
+  assert.equal((await agenda.inject({ method: 'GET', url: '/appointments/a/finance', headers: { 'x-payments': 'yes' } })).statusCode, 200)
+  assert.equal((await agenda.inject({ method: 'GET', url: '/appointments/a/finance?businessId=managed-business', headers: { 'x-role': 'ACCOUNT_ADMIN' } })).statusCode, 200)
+} finally {
+  prisma.benefitUse.findUnique = findBenefit
+}
 assert.equal(calls.some((call) => call === 'getAppointmentFinance:managed-business'), true, 'ACCOUNT_ADMIN debe consultar pagos del comercio activo')
 assert.equal((await agenda.inject({ method: 'POST', url: '/appointments/a/payments', headers: { 'x-view': 'yes' }, payload: { cashSessionId: 'session', lines: [{ amount: 1, method: 'CASH' }] } })).statusCode, 403)
 assert.equal((await agenda.inject({ method: 'PATCH', url: '/appointments/a/discount', headers: { 'x-discounts': 'yes' }, payload: { discountAmount: 1 } })).statusCode, 200)
