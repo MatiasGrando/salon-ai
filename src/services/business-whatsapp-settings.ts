@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma.js'
+import { runtimeBusinessAllowed } from '../runtime/business-runtime-exclusions.js'
 import { whatsappConfig } from '../config/whatsapp.js'
 import { businessAccountAccessMessage, isBusinessAccountOperational, isBusinessAccountUnavailable } from './business-account-access.js'
 
@@ -168,7 +169,7 @@ export async function assertBusinessCanSendWhatsApp(businessId: string, purpose:
     : purpose === 'BOT'
     ? state.reasons.bot
     : state.reasons.base
-  const allowed = purpose === 'CAMPAIGN'
+  const configuredAllowed = purpose === 'CAMPAIGN'
     ? state.gates.canSendCampaigns
     : purpose === 'REMINDER'
     ? state.gates.canSendReminders
@@ -178,6 +179,7 @@ export async function assertBusinessCanSendWhatsApp(businessId: string, purpose:
     ? state.gates.canCreateTemplates
     : state.gates.canSendTests
 
+  const allowed = configuredAllowed && runtimeBusinessAllowed(businessId)
   return allowed
     ? { allowed: true as const, state }
     : { allowed: false as const, state, message: firstReason(reasons) }

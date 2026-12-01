@@ -1,6 +1,7 @@
 import { matchInstagramKeywords } from './instagram-automation-domain.js'
 import { parseInstagramWebhookPayload } from './instagram-webhook-parser.js'
 import { resolveInstagramAutomationTarget } from './instagram-comment-automation-service.js'
+import { runtimeBusinessAllowed } from '../runtime/business-runtime-exclusions.js'
 
 export type InstagramCommentTarget = {
   businessId: string; publicationId: string | null; automationId: string; keywords: string[]
@@ -26,7 +27,7 @@ export class InstagramCommentIngressService {
         (comment.mediaProductType !== null && comment.mediaProductType !== 'REELS') ||
         comment.instagramAccountIds.includes(comment.commenterInstagramUserId)) continue
       const target = await this.store.resolveTarget({ instagramAccountIds: comment.instagramAccountIds, mediaId: comment.mediaId })
-      if (!target) continue
+      if (!target || !runtimeBusinessAllowed(target.businessId)) continue
       const match = matchInstagramKeywords(comment.text, target.keywords)
       if (!match.matched) continue
       const inserted = await this.store.createExecutionIfAbsent({ ...target,
@@ -51,7 +52,7 @@ export class PrismaInstagramCommentIngressStore implements InstagramCommentIngre
       ...(this.businessIds ? { businessId: { in: this.businessIds } } : {}), enabled: true,
       accessToken: { not: null }, business: { accountStatus: 'ACTIVE' }, instagramAccountId: { in: input.instagramAccountIds }
     }, select: { businessId: true, instagramAccountId: true } })
-    if (!config) return null
+    if (!config || !runtimeBusinessAllowed(config.businessId)) return null
     return this.client.$transaction(async (tx: Record<string, any>) => {
       const media = await tx.instagramMedia.findFirst({ where: { businessId: config.businessId,
         accountId: config.instagramAccountId, providerMediaId: input.mediaId, mediaProductType: 'REELS' } })
@@ -68,6 +69,7 @@ export class PrismaInstagramCommentIngressStore implements InstagramCommentIngre
   }
 
   async createExecutionIfAbsent(input: InstagramCommentExecutionInput) {
+    if (!runtimeBusinessAllowed(input.businessId)) return false
     try {
       return await this.client.$transaction(async (tx: Record<string, any>) => {
         await tx.$queryRaw`SELECT "businessId" FROM "BusinessInstagramConfig" WHERE "businessId"=${input.businessId} FOR UPDATE`

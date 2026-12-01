@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { runtimeBusinessAllowed, runtimeBusinessWhere } from '../runtime/business-runtime-exclusions.js'
 import { InstagramApiRequestError } from '../integrations/instagram-api.js'
 import { matchInstagramKeywords } from './instagram-automation-domain.js'
 import { createInstagramFormRef } from './instagram-form-ref.js'
@@ -196,6 +197,7 @@ export class PrismaInstagramCommentWorkerStore implements InstagramCommentWorker
       const candidates = await this.client.instagramCommentAction.findMany({
         where: {
           ...(this.businessIds ? { businessId: { in: this.businessIds } } : {}),
+          AND: [runtimeBusinessWhere()],
           availableAt: { lte: now },
           OR: [
             { status: { in: ['READY', 'RETRY'] } },
@@ -264,6 +266,7 @@ export class PrismaInstagramCommentWorkerStore implements InstagramCommentWorker
   }
 
   async loadConfiguration(execution: ClaimedInstagramComment): Promise<InstagramCommentDeliveryConfiguration | null> {
+    if (!runtimeBusinessAllowed(execution.businessId)) return null
     if (!validActionIdentity(execution)) return null
     const action = await this.client.instagramCommentAction.findFirst({
       where: {
@@ -324,6 +327,7 @@ export class PrismaInstagramCommentWorkerStore implements InstagramCommentWorker
   }
 
   async markSending(execution: ClaimedInstagramComment, leaseMs: number, commentCreatedAt: Date | null) {
+    if (!runtimeBusinessAllowed(execution.businessId)) return false
     if (!validActionIdentity(execution)) return false
     return this.client.$transaction(async (tx) => {
       await tx.$queryRaw!`SELECT "businessId" FROM "BusinessInstagramConfig" WHERE "businessId"=${execution.businessId} FOR UPDATE`
@@ -426,6 +430,7 @@ export class PrismaInstagramCommentWorkerStore implements InstagramCommentWorker
     return (await this.client.instagramCommentAction.updateMany({
       where: {
         ...(this.businessIds ? { businessId: { in: this.businessIds } } : {}),
+        AND: [runtimeBusinessWhere()],
         status: 'SENDING', claimedUntil: { lte: now }
       },
       data: { status: 'UNKNOWN', lastError: 'El lease venció durante un envío; el resultado es ambiguo.', claimedUntil: null }

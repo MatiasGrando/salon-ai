@@ -1,5 +1,6 @@
 import { isSimulatorBookingCommunication, simulatorAppointmentCommunicationWhere } from './simulator-booking-scope.js'
 import { prisma } from '../config/prisma.js'
+import { activeRuntimeBusinessWhere, runtimeBusinessAllowed, runtimeBusinessWhere } from '../runtime/business-runtime-exclusions.js'
 import { queuedConversationHandoffPatch } from './conversation-handoff.js'
 import { WhatsAppCloudApi } from '../integrations/whatsapp-cloud-api.js'
 import { assertBusinessCanSendWhatsApp } from './business-whatsapp-settings.js'
@@ -19,6 +20,7 @@ const POST_SALE_LOOKBACK_DAYS = 8
 type ConversationIdRow = { id: string }
 
 export async function prepareDuePostSales(input: { businessId?: string; limit?: number } = {}) {
+  if (input.businessId && !runtimeBusinessAllowed(input.businessId)) return { prepared: 0, failed: 0, skipped: 1, superseded: 0, total: 0, blocked: true }
   const now = new Date()
   const limit = Math.max(1, Math.min(100, input.limit ?? 25))
   if (input.businessId && !await businessIsOperational(input.businessId)) {
@@ -26,8 +28,9 @@ export async function prepareDuePostSales(input: { businessId?: string; limit?: 
   }
   const automations = await prisma.postSaleAutomation.findMany({
     where: {
-      ...(input.businessId ? { businessId: input.businessId } : {}),
-      business: { accountStatus: 'ACTIVE' },
+      ...runtimeBusinessWhere(),
+        ...(input.businessId ? { businessId: input.businessId } : {}),
+      business: activeRuntimeBusinessWhere(),
       mode: { in: ['MANUAL_ASSISTED', 'AUTOMATIC_API'] }
     },
     include: { template: true }
@@ -169,6 +172,7 @@ async function supersedeOlderPendingPostSales(businessId: string | undefined, no
 }
 
 export async function processDuePostSales(input: { businessId?: string; limit?: number } = {}) {
+  if (input.businessId && !runtimeBusinessAllowed(input.businessId)) return { prepared: 0, total: 0, sent: 0, failed: 0, skipped: 1, blocked: true, message: 'Business handled by another runtime.' }
   const now = new Date()
   const limit = Math.max(1, Math.min(100, input.limit ?? 25))
   if (input.businessId && !await businessIsOperational(input.businessId)) {
@@ -176,7 +180,8 @@ export async function processDuePostSales(input: { businessId?: string; limit?: 
   }
   await prisma.postSaleDelivery.updateMany({
     where: {
-      ...(input.businessId ? { businessId: input.businessId } : {}),
+      ...runtimeBusinessWhere(),
+        ...(input.businessId ? { businessId: input.businessId } : {}),
       status: 'PROCESSING',
       updatedAt: { lt: new Date(now.getTime() - 10 * 60_000) }
     },
@@ -184,7 +189,8 @@ export async function processDuePostSales(input: { businessId?: string; limit?: 
   })
   await prisma.postSaleDelivery.updateMany({
     where: {
-      ...(input.businessId ? { businessId: input.businessId } : {}),
+      ...runtimeBusinessWhere(),
+        ...(input.businessId ? { businessId: input.businessId } : {}),
       mode: 'WHATSAPP_API',
       status: 'SENT',
       responseExpiresAt: { lt: now }
@@ -194,8 +200,9 @@ export async function processDuePostSales(input: { businessId?: string; limit?: 
   const preparation = await prepareDuePostSales(input)
   const automations = await prisma.postSaleAutomation.findMany({
     where: {
-      ...(input.businessId ? { businessId: input.businessId } : {}),
-      business: { accountStatus: 'ACTIVE' },
+      ...runtimeBusinessWhere(),
+        ...(input.businessId ? { businessId: input.businessId } : {}),
+      business: activeRuntimeBusinessWhere(),
       mode: 'AUTOMATIC_API',
       template: { status: 'APPROVED', category: 'UTILITY' }
     },
@@ -349,6 +356,7 @@ export async function processDuePostSales(input: { businessId?: string; limit?: 
 }
 
 async function businessIsOperational(businessId: string) {
+  if (!runtimeBusinessAllowed(businessId)) return false
   const business = await prisma.business.findUnique({ where: { id: businessId }, select: { accountStatus: true } })
   return isBusinessAccountOperational(business?.accountStatus)
 }
@@ -434,7 +442,8 @@ export async function capturePostSaleResponse(input: {
   const delivery = await prisma.postSaleDelivery.findFirst({
     where: {
       conversationId: input.conversationId,
-      ...(input.businessId ? { businessId: input.businessId } : {}),
+      ...runtimeBusinessWhere(),
+        ...(input.businessId ? { businessId: input.businessId } : {}),
       mode: 'WHATSAPP_API',
       status: { in: ['SENT', 'RESPONDED'] },
       responseExpiresAt: { gte: now }

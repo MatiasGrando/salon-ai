@@ -18,6 +18,7 @@ import {
   type ConversationRouting
 } from './conversation-router.js'
 import { isBusinessAccountUnavailable } from './business-account-access.js'
+import { runtimeBusinessAllowed } from '../runtime/business-runtime-exclusions.js'
 import { parseInstagramWebhookPayload } from './instagram-webhook-parser.js'
 import { publishIncomingConversationMessage, publishOutgoingConversationMessage } from './crm-realtime-events.js'
 import { channelConversationId, channelMessageId } from './conversation-channel-service.js'
@@ -120,6 +121,11 @@ export class InstagramWebhookService {
       })
       if (!config) {
         results.push({ messageId: event.messageId, skipped: true, reason: 'Cuenta de Instagram no configurada' })
+        continue
+      }
+
+      if (!runtimeBusinessAllowed(config.businessId)) {
+        results.push({ messageId: event.messageId, skipped: true, reason: 'Comercio excluido de este entorno' })
         continue
       }
 

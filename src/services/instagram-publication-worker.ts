@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { runtimeBusinessAllowed } from '../runtime/business-runtime-exclusions.js'
 import { hasStoryConnection, instagramPublicationWorkerScope } from './instagram-stories-domain.js'
 import { prisma } from '../config/prisma.js'
 import { InstagramApi, InstagramApiRequestError } from '../integrations/instagram-api.js'
@@ -360,6 +361,7 @@ export class PrismaInstagramPublicationWorkerRepository implements InstagramPubl
   }
 
   async prepareDispatch(input: Parameters<InstagramPublicationWorkerRepository['prepareDispatch']>[0]) {
+    if (!runtimeBusinessAllowed(input.businessId)) return null
     return this.client.$transaction(async (tx: PrismaLike) => {
       await tx.$queryRawUnsafe('SELECT "id" FROM "BusinessInstagramConfig" WHERE "businessId"=$1 FOR UPDATE', input.businessId)
       await tx.$queryRawUnsafe('SELECT "id" FROM "InstagramPublication" WHERE "businessId"=$1 AND "id"=$2 FOR UPDATE', input.businessId, input.id)

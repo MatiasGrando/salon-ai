@@ -1,4 +1,5 @@
 import { Prisma } from '../../generated/prisma/client.js'
+import { runtimeExcludedBusinessIds } from '../../runtime/business-runtime-exclusions.js'
 
 export type BotWorkerScope = {
   mode?: 'include' | 'exclude'
@@ -20,6 +21,14 @@ export function botWorkerScopeFromEnv(env: Record<string, string | undefined>): 
 
 /** The alias is a fixed, call-site-owned SQL identifier, never user input. */
 export function tenantScopeSql(scope: BotWorkerScope | undefined, alias: 'j' | 'o' | 'op' | '"BotJob"' | '"BotOutbox"'): Prisma.Sql {
+  const excluded = runtimeExcludedBusinessIds()
+  const original = tenantScopeSqlWithoutRuntimeExclusion(scope, alias)
+  if (!excluded.length) return original
+  const column = Prisma.raw(`${alias}."businessId"`)
+  return Prisma.sql`${original} AND ${column} NOT IN (${Prisma.join(excluded)})`
+}
+
+function tenantScopeSqlWithoutRuntimeExclusion(scope: BotWorkerScope | undefined, alias: 'j' | 'o' | 'op' | '"BotJob"' | '"BotOutbox"'): Prisma.Sql {
   if (!scope) return Prisma.empty
   const column = Prisma.raw(`${alias}."businessId"`)
   const singleTenant=scope.businessId?(scope.mode!=='exclude'?Prisma.sql`AND ${column}=${scope.businessId}`:Prisma.sql`AND ${column}<>${scope.businessId}`):Prisma.empty

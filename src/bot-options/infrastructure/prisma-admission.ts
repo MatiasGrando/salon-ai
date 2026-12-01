@@ -9,6 +9,7 @@ import { admitPromptChoice, isRecoverableStalePromptClassification, type BotProm
 import { parseInteractiveActionId } from '../domain/prompt-tokens.js'
 import { botOptionsMetrics } from '../observability/metrics.js'
 import type { ParsedWebhookEvent } from './meta-webhook-adapter.js'
+import { runtimeBusinessAllowed } from '../../runtime/business-runtime-exclusions.js'
 
 export type ShadowAdmissionTenant = {
   businessId: string
@@ -42,7 +43,7 @@ export type AuthoritativeRoute = {
   appSecret: string | null
   appSecretPrevious: string | null
   appSecretPreviousValidUntil: Date | null
-} | { kind: 'legacy' } | { kind: 'ambiguous' }
+} | ({ kind: 'excluded' } & ShadowAdmissionTenant) | { kind: 'legacy' } | { kind: 'ambiguous' }
 
 export type AuthoritativeAdmissionResult = {
   eventCount: number
@@ -215,6 +216,7 @@ export class PrismaAuthoritativeAdmissionRepository implements AuthoritativeAdmi
     if (tenants.length === 0) return { kind: 'legacy' }
     if (tenants.length > 1) return { kind: 'ambiguous' }
     const tenant = tenants[0]!
+    if (!runtimeBusinessAllowed(tenant.businessId)) return { kind: 'excluded', ...tenant }
     const pointers = await this.#client.$queryRaw<Array<{
       id: string; engineKey: string; activeConfigurationId: string | null; generation: number; legacyDispatchCoverageVersion: number
     }>>(Prisma.sql`
@@ -244,6 +246,7 @@ export class PrismaAuthoritativeAdmissionRepository implements AuthoritativeAdmi
     events: readonly ParsedWebhookEvent[]
     traceId?: string
   }): Promise<AuthoritativeAdmissionResult> {
+    if (!runtimeBusinessAllowed(input.route.businessId)) return { eventCount: input.events.length, insertedCount: 0 }
     const startedAt = performance.now()
     try {
       const result = await observeQueueProducerTransaction(this.#queueMilestones, body => this.#client.$transaction(body, { timeout: this.#authoritativeTransactionTimeoutMs }), async (tx: Prisma.TransactionClient) => {
